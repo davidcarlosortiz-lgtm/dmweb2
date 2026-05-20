@@ -1,10 +1,8 @@
 import { NextResponse } from "next/server";
-import { Resend } from "resend";
-import { getSupabaseAdmin } from "@/lib/supabase";
+import { createSupabaseServerClient } from "@/lib/supabase";
 
 export const runtime = "nodejs";
 
-// Basic email regex
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export async function POST(request) {
@@ -39,21 +37,22 @@ export async function POST(request) {
       null;
     const userAgent = request.headers.get("user-agent") || null;
 
-    // ───── Insert in Supabase ─────
-    const supabase = getSupabaseAdmin();
+    // ───── Insert into Supabase ─────
+    // Uses the anon/publishable key — RLS INSERT policy allows this.
+    const supabase = createSupabaseServerClient();
     const { data, error } = await supabase
       .from("contact_submissions")
       .insert({
-        nombre: nombre.trim(),
-        empresa: empresa.trim(),
-        email: email.trim().toLowerCase(),
+        nombre:   nombre.trim(),
+        empresa:  empresa.trim(),
+        email:    email.trim().toLowerCase(),
         telefono: telefono?.trim() || null,
-        interes: interes?.trim() || null,
-        mensaje: mensaje.trim(),
+        interes:  interes?.trim()  || null,
+        mensaje:  mensaje.trim(),
         ip,
         user_agent: userAgent,
       })
-      .select()
+      .select("id")
       .single();
 
     if (error) {
@@ -64,7 +63,7 @@ export async function POST(request) {
       );
     }
 
-    // ───── Email notification (non-blocking, best-effort) ─────
+    // ───── Email notification (optional, best-effort) ─────
     sendNotificationEmail({ id: data.id, nombre, empresa, email, telefono, interes, mensaje })
       .catch((err) => console.error("Email notification failed:", err));
 
@@ -78,46 +77,49 @@ export async function POST(request) {
   }
 }
 
+// ─── Email helper (Resend) ──────────────────────────────────────────────────
 async function sendNotificationEmail({ id, nombre, empresa, email, telefono, interes, mensaje }) {
   const apiKey = process.env.RESEND_API_KEY;
-  const to = process.env.NOTIFICATION_EMAIL;
-  const from = process.env.RESEND_FROM_EMAIL || "onboarding@resend.dev";
+  const to     = process.env.NOTIFICATION_EMAIL;
+  const from   = process.env.RESEND_FROM_EMAIL || "onboarding@resend.dev";
 
   if (!apiKey || !to) {
-    console.warn("RESEND_API_KEY or NOTIFICATION_EMAIL not set — skipping email.");
+    // Email not configured — skip silently in dev
     return;
   }
 
+  const { Resend } = await import("resend");
   const resend = new Resend(apiKey);
+
   await resend.emails.send({
     from,
     to,
     replyTo: email,
     subject: `Nueva solicitud #${id} — ${empresa}`,
     html: `
-      <div style="font-family: -apple-system, system-ui, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px;">
-        <h2 style="color: #1F4A63; margin: 0 0 8px;">Nueva solicitud de contacto</h2>
-        <p style="color: #6B7882; margin: 0 0 24px;">DM International Trading · Solicitud #${id}</p>
-        <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
-          <tr><td style="padding: 8px 0; color: #6B7882; width: 110px;">Nombre</td><td style="padding: 8px 0; color: #2D3A44; font-weight: 600;">${escape(nombre)}</td></tr>
-          <tr><td style="padding: 8px 0; color: #6B7882;">Empresa</td><td style="padding: 8px 0; color: #2D3A44; font-weight: 600;">${escape(empresa)}</td></tr>
-          <tr><td style="padding: 8px 0; color: #6B7882;">Email</td><td style="padding: 8px 0;"><a href="mailto:${escape(email)}" style="color: #3D7A95;">${escape(email)}</a></td></tr>
-          ${telefono ? `<tr><td style="padding: 8px 0; color: #6B7882;">Teléfono</td><td style="padding: 8px 0;">${escape(telefono)}</td></tr>` : ""}
-          ${interes ? `<tr><td style="padding: 8px 0; color: #6B7882;">Interés</td><td style="padding: 8px 0;">${escape(interes)}</td></tr>` : ""}
+      <div style="font-family:-apple-system,system-ui,sans-serif;max-width:600px;margin:0 auto;padding:24px;">
+        <h2 style="color:#1F4A63;margin:0 0 8px;">Nueva solicitud de contacto</h2>
+        <p style="color:#6B7882;margin:0 0 24px;">DM International Trading · Solicitud #${id}</p>
+        <table style="width:100%;border-collapse:collapse;font-size:14px;">
+          <tr><td style="padding:8px 0;color:#6B7882;width:110px;">Nombre</td>  <td style="padding:8px 0;color:#2D3A44;font-weight:600;">${esc(nombre)}</td></tr>
+          <tr><td style="padding:8px 0;color:#6B7882;">Empresa</td> <td style="padding:8px 0;color:#2D3A44;font-weight:600;">${esc(empresa)}</td></tr>
+          <tr><td style="padding:8px 0;color:#6B7882;">Email</td>   <td style="padding:8px 0;"><a href="mailto:${esc(email)}" style="color:#3D7A95;">${esc(email)}</a></td></tr>
+          ${telefono ? `<tr><td style="padding:8px 0;color:#6B7882;">Teléfono</td><td style="padding:8px 0;">${esc(telefono)}</td></tr>` : ""}
+          ${interes  ? `<tr><td style="padding:8px 0;color:#6B7882;">Interés</td> <td style="padding:8px 0;">${esc(interes)}</td></tr>`  : ""}
         </table>
-        <div style="margin-top: 20px; padding: 16px; background: #F5F8FA; border-left: 3px solid #E88A3C; border-radius: 4px;">
-          <div style="color: #6B7882; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 8px;">Mensaje</div>
-          <div style="color: #2D3A44; white-space: pre-wrap;">${escape(mensaje)}</div>
+        <div style="margin-top:20px;padding:16px;background:#F5F8FA;border-left:3px solid #E88A3C;border-radius:4px;">
+          <div style="color:#6B7882;font-size:12px;text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px;">Mensaje</div>
+          <div style="color:#2D3A44;white-space:pre-wrap;">${esc(mensaje)}</div>
         </div>
-        <p style="margin-top: 24px; font-size: 12px; color: #6B7882;">
-          Ver en Supabase: <a href="https://app.supabase.com" style="color: #3D7A95;">app.supabase.com</a>
+        <p style="margin-top:24px;font-size:12px;color:#6B7882;">
+          Ver en Supabase: <a href="https://supabase.com/dashboard/project/icmrdacdosnlsiprdizb/editor" style="color:#3D7A95;">Table Editor</a>
         </p>
       </div>
     `,
   });
 }
 
-function escape(s) {
+function esc(s) {
   return String(s)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
